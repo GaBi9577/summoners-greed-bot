@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+battle_log/
+shot.png
+.env
+rsc(720x1280)/
