@@ -2,10 +2,11 @@
 import argparse
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .console import format_error, log
-from .phone import Phone, WaitTimeout
+from .phone import ColorPoint, Phone, WaitTimeout
 from .settings import (
     CONFIRM_HITS,
     COOLDOWN,
@@ -98,8 +99,8 @@ class BaseBot:
 class State:
     """狀態機單一規則：所有 probes 命中時執行 action(phone)。"""
     name: str
-    probes: tuple
-    action: object              # 簽章：action(phone)
+    probes: tuple[ColorPoint, ...]
+    action: Callable[[Phone], None]
     silent_log: bool = False    # True：不逐次印 log，只累計次數
     is_round_end: bool = False  # True：代表一局結束，印出結算與累計
 
@@ -166,8 +167,8 @@ class Routine:
     """固定流程單一規則：回到基準畫面後，若 trigger 亮起就執行 action(phone)。"""
     name: str
     trigger: ColorPoint
-    action: object              # 簽章：action(phone)
-    on_finish: object = None    # 簽章：on_finish(phone)
+    action: Callable[[Phone], None]
+    on_finish: Callable[[Phone], None] | None = None
     silent_log: bool = False
 
     def match(self, img):
