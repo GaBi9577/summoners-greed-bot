@@ -8,7 +8,7 @@ from core.engine import Routine, RoutineBot, parse_runs_by_cost
 from core.phone import ColorPoint
 
 SUMMON_COST = 100  # 每次十連抽花費（綠色寶珠）
-GAP = 0.5          # 領任務各次點擊的間隔
+GAP = 0.2          # 領任務各次點擊的間隔
 
 # ---------- 辨識點 ----------
 BATTLE = ColorPoint(642, 38, (253, 237, 163))
@@ -43,7 +43,7 @@ def leave_summon(bot):
 
 def claim_missions(bot):
     """打開任務頁面，若有可領取按鈕才依序點擊領取。"""
-    bot.click(622, 104)
+    bot.click(622, 100)
     if bot.wait_for(MISSION_CLAIM, "任務領取鈕", timeout=3, optional=True):
         bot.click(608, 224)
         bot.click(602, 386, wait=GAP)
