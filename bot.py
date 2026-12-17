@@ -1,85 +1,80 @@
-"""Summoner's Greed 主線掛機：依畫面顏色判斷狀態並點擊。
+"""Summoner's Greed 主線掛機：
+啟動時自動進入 setting -> choose map 並彈出 tkinter 視窗供點擊地圖座標，
+之後自動處理商人、失敗重來、過關繼續，並在每次 battle clear 重新進關後領兩次任務。
 
-執行：python bot.py X Y      X Y = 「重新進關」要點的座標（Ctrl+C 停止）
-例：  python bot.py 350 900
-需要：pip install adbutils pillow av
+執行：python bot.py
 """
 from core.console import log
-from core.engine import State, StateBot, parse_xy
-from core.phone import ColorPoint
+from core.engine import State, StateBot, claim_missions_twice
+from core.map_picker import pick_map_xy
+from core.phone import Phone
+from core.states import (
+    AD_TRADER,
+    BATTLE,
+    BATTLE_CLEAR,
+    BATTLE_PREPARE,
+    FAIL,
+    GOLD_TRADER,
+    GOLD_TRADER_ACCEPTED,
+    SETTING_PAGE,
+)
 
 
 def accept_trader(bot):
-    """遇到綠帽商人時，點擊接受並確認。"""
-    bot.click(600, 700)
-    bot.click(350, 700, wait=0.5)
+    bot.click(GOLD_TRADER.click_point("accept"))
+
+
+def accept_trader_okay(bot):
+    bot.click(GOLD_TRADER_ACCEPTED.click_point("okay"))
 
 
 def refuse_trader(bot):
-    """遇到看廣告的藍帽商人時，點擊拒絕。"""
-    bot.click(200, 700)
+    bot.click(AD_TRADER.click_point("deny"))
 
 
 def confirm_prepare(bot):
-    """戰鬥準備畫面點擊確定，並於 1 秒後截圖留存。"""
-    bot.click(350, 1200)
+    bot.click(BATTLE_PREPARE.click_point("confirm"))
     bot.screenshot(wait=1.0)
 
 
-def build_states(restart_xy):
+def open_choose_map_and_pick(phone: Phone) -> tuple[int, int]:
+    """從 battle 進入 setting -> choose map，開啟 tkinter 視窗讓使用者點擊座標。"""
+    phone.click(BATTLE.click_point("setting_entrance"))
+    phone.wait_for(SETTING_PAGE.determines[0], "setting page", timeout=10)
+    phone.click(SETTING_PAGE.click_point("choose_map_entrance"))
+    phone.sleep(0.8)
+    return pick_map_xy(phone)
+
+
+def build_states(restart_xy: tuple[int, int]):
     def restart(bot):
         bot.click(*restart_xy, wait=1.0)
 
     def time_travel(bot):
-        bot.click(200, 950)
+        bot.click(FAIL.click_point("time_travel_entrance"))
         bot.click(200, 900, wait=0.5)
         restart(bot)
 
     def next_stage(bot):
-        bot.click(350, 1000)
+        bot.click(BATTLE_CLEAR.click_point("continue"))
         restart(bot)
+        bot.wait_for(BATTLE_PREPARE.determines[0], "battle prepare", timeout=10, optional=True)
+        bot.click(BATTLE_PREPARE.click_point("confirm"))
+        bot.wait_for(BATTLE.determines[0], "battle", timeout=10, optional=True)
+        claim_missions_twice(bot)
 
     return (
-        State(
-            "trader_coin",
-            action=accept_trader,
-            silent_log=True,
-            probes=(ColorPoint(600, 860, (72, 179, 113)),),
-        ),
-        State(
-            "trader_ad",
-            action=refuse_trader,
-            silent_log=True,
-            probes=(ColorPoint(600, 860, (75, 141, 207)),),
-        ),
-        State(
-            "fail",
-            action=time_travel,
-            is_round_end=True,
-            probes=(
-                ColorPoint(200, 950, (154, 229, 55)),
-                ColorPoint(500, 950, (8, 182, 233)),
-            ),
-        ),
-        State(
-            "clear",
-            action=next_stage,
-            is_round_end=True,
-            probes=(ColorPoint(650, 50, (74, 221, 254)),),
-        ),
-        State(
-            "prepare",
-            action=confirm_prepare,
-            silent_log=True,
-            probes=(
-                ColorPoint(350, 1200, (167, 241, 68)),
-                ColorPoint(360, 1065, (142, 55, 26)),
-            ),
-        ),
+        State("trader_coin", action=accept_trader, silent_log=True, probes=GOLD_TRADER.determines),
+        State("trader_coin_ok", action=accept_trader_okay, silent_log=True, probes=GOLD_TRADER_ACCEPTED.determines),
+        State("trader_ad", action=refuse_trader, silent_log=True, probes=AD_TRADER.determines),
+        State("fail", action=time_travel, is_round_end=True, probes=FAIL.determines),
+        State("clear", action=next_stage, is_round_end=True, probes=BATTLE_CLEAR.determines),
+        State("prepare", action=confirm_prepare, silent_log=True, probes=BATTLE_PREPARE.determines),
     )
 
 
 if __name__ == "__main__":
-    xy = parse_xy()
-    log(f"重新進關座標 {xy}")
-    StateBot(build_states(xy)).start()
+    phone = Phone()
+    xy = open_choose_map_and_pick(phone)
+    log(f"重新進關座標已鎖定：{xy}")
+    StateBot(build_states(xy), phone=phone).start()

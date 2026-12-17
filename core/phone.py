@@ -1,4 +1,4 @@
-"""手機端 I/O 與畫面顏色辨識：點擊走 adb，畫面走 screenrecord 串流。
+"""手機端 I/O 與畫面顏色辨識：點擊／滑動走 adb，畫面走 screenrecord 串流（含斷線重連）。
 
 直接執行可測試連線並抓座標顏色：
     python -m core.phone
@@ -20,6 +20,7 @@ from .settings import (
     CONFIRM_HITS,
     FIRST_FRAME_TIMEOUT,
     HEIGHT,
+    MAP_SWIPE_DURATION_MS,
     POLL_INTERVAL,
     STREAM_BITRATE,
     STREAM_SECONDS,
@@ -35,10 +36,11 @@ class WaitTimeout(TimeoutError):
 
 @dataclass(frozen=True)
 class ColorPoint:
-    """儲存一組「座標 (x, y) + 目標顏色 (R, G, B)」的辨識點。"""
+    """儲存一組「座標 (x, y) + 目標顏色 (R, G, B)」的可辨識／可點擊點。"""
     x: int
     y: int
     rgb: tuple
+    name: str = ""
 
     def match(self, img):
         """檢查傳入截圖中該座標的顏色是否在容許誤差內。"""
@@ -47,30 +49,36 @@ class ColorPoint:
 
 
 class ScreenStream:
-    """背景執行緒持續解碼 screenrecord 串流，只保留最新一幀。"""
+    """背景執行緒持續解碼 screenrecord 串流，斷線時自動重抓可用 ADB 序號。"""
 
-    def __init__(self, serial):
+    def __init__(self, serial=None):
         self.serial = serial
         self.frame = None
         self.lock = threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
 
+    def _resolve_serial(self):
+        return adb.device().serial
+
     def _loop(self):
         last_err = None
         while True:
             try:
-                self._run_once()
+                self.serial = self._resolve_serial()
+                self._run_once(self.serial)
                 last_err = None
             except Exception as e:
+                with self.lock:
+                    self.frame = None
                 err_msg = format_error(e)
                 if err_msg != last_err:
                     last_err = err_msg
-                    log(f"串流中斷 {err_msg}", error=True)
+                    log(f"串流中斷，準備自動重連：{err_msg}", error=True)
             time.sleep(1)
 
-    def _run_once(self):
+    def _run_once(self, serial):
         cmd = [
-            adb_path(), "-s", self.serial, "exec-out", "screenrecord",
+            adb_path(), "-s", serial, "exec-out", "screenrecord",
             "--output-format=h264", "--size", f"{WIDTH}x{HEIGHT}",
             "--bit-rate", str(STREAM_BITRATE),
             "--time-limit", str(STREAM_SECONDS), "-",
@@ -109,36 +117,53 @@ class ScreenStream:
 
 
 class Phone:
-    """代表模擬器手機本體，統一提供點擊、等待、截圖與辨識操作。"""
+    """代表模擬器手機本體，統一提供點擊、滑動、等待、截圖與辨識操作。"""
 
     def __init__(self, device=None, stream=None):
-        if device is None:
-            device = adb.device()
-        if stream is None:
-            stream = ScreenStream(device.serial)
-        self.device = device
-        self.stream = stream
+        self.device = device or adb.device()
+        self.stream = stream or ScreenStream(self.device.serial)
+
+    def reconnect(self):
+        """ADB 斷線或異常時重新取得裝置連線。"""
+        self.device = adb.device()
+        self.stream.serial = self.device.serial
 
     def grab(self):
         """取得當下最新畫面（PIL Image）。"""
         return self.stream.latest()
 
-    def click(self, x, y, wait=0.0):
-        """點擊座標 (x, y)；wait = 點擊前先等幾秒。"""
+    def click(self, x_or_point, y=None, wait=0.0):
+        """點擊座標 (x, y) 或 ColorPoint 物件；wait = 點擊前先等幾秒。"""
+        if isinstance(x_or_point, ColorPoint):
+            tx, ty = x_or_point.x, x_or_point.y
+        else:
+            tx, ty = x_or_point, y
         if wait > 0:
             time.sleep(wait)
-        self.device.click(x, y)
+        try:
+            self.device.click(tx, ty)
+        except Exception:
+            self.reconnect()
+            self.device.click(tx, ty)
+
+    def swipe(self, x1, y1, x2, y2, duration_ms=MAP_SWIPE_DURATION_MS, wait=0.0):
+        """滑動螢幕。"""
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            self.device.swipe(x1, y1, x2, y2, duration_ms / 1000.0)
+        except Exception:
+            self.reconnect()
+            self.device.swipe(x1, y1, x2, y2, duration_ms / 1000.0)
 
     def sleep(self, seconds):
-        """單純等待指定秒數。"""
         time.sleep(seconds)
 
     def is_visible(self, point):
-        """立刻看一眼當下畫面是否符合指定的辨識點（不等待）。"""
         return point.match(self.grab())
 
-    def wait_for(self, point, name, timeout=WAIT_TIMEOUT, optional=False):
-        """等到畫面出現指定辨識點（連續 CONFIRM_HITS 次命中）。"""
+    def wait_for(self, point, name="", timeout=WAIT_TIMEOUT, optional=False):
+        label = name or point.name or f"({point.x},{point.y})"
         deadline = time.time() + timeout
         hits = 0
         while time.time() < deadline:
@@ -147,11 +172,10 @@ class Phone:
                 return True
             time.sleep(POLL_INTERVAL)
         if not optional:
-            raise WaitTimeout(name)
+            raise WaitTimeout(label)
         return False
 
     def screenshot(self, wait=0.0, folder=BATTLE_DIR):
-        """存下當前畫面為 PNG（檔名為日期時間，到分鐘）。"""
         if wait > 0:
             time.sleep(wait)
         folder = Path(folder)

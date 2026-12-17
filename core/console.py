@@ -1,4 +1,4 @@
-"""終端機輸出：帶小時彩虹色時間戳的 log，以及固定在底部的進度條。"""
+"""終端機輸出：帶小時彩虹色時間戳的 log、醒目警報，以及固定在底部的進度條。"""
 import colorsys
 import os
 import shutil
@@ -27,8 +27,8 @@ _status_shown = False   # 狀態列目前是否畫在畫面上
 
 _RESET = "\x1b[0m"
 _DIM = "\x1b[90m"
-_MARGIN = 2             # 留給終端機邊緣的安全欄數（避免剛好填滿而換行）
-_MIN_BAR = 10           # 終端機太窄時，進度條本體至少保留幾格
+_MARGIN = 2
+_MIN_BAR = 10
 
 
 def _fg(r, g, b):
@@ -40,15 +40,15 @@ HOUR_COLORS = tuple(
     for h in range(24)
 )
 ERROR_COLOR = _fg(*LOG_ERROR_RGB)
+ALERT_COLOR = _fg(255, 80, 80)
 
 
 def supports_color():
-    """輸出到終端機、且沒設 NO_COLOR 才上色。"""
     return sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
 
 if os.name == "nt" and supports_color():
-    os.system("")  # 讓 Windows 終端機啟用 ANSI 色碼
+    os.system("")
 
 
 def _wipe_status():
@@ -67,7 +67,6 @@ def _draw_status():
 
 
 def set_status(fn):
-    """設定（或用 None 取消）固定在最下面的狀態列。"""
     global _status_fn
     with _lock:
         _wipe_status()
@@ -82,7 +81,6 @@ def refresh_status():
 
 
 def format_line(msg, error=False, now=None):
-    """組出一行 log（含顏色）。error=True 整行灰色；否則時間戳依小時上色。"""
     now = now or datetime.now()
     stamp = f"[{now:{LOG_TIME_FORMAT}}]"
     if not supports_color():
@@ -93,22 +91,35 @@ def format_line(msg, error=False, now=None):
 
 
 def log(msg, error=False):
-    """印一行 log。error=True 表示報錯，用灰色。"""
     with _lock:
         _wipe_status()
         print(format_line(msg, error), flush=True)
         _draw_status()
 
 
+def alert(msg):
+    """上下空出多行並用醒目紅色凸顯的警報訊息。"""
+    banner = "=" * 56
+    now = datetime.now()
+    stamp = f"[{now:{LOG_TIME_FORMAT}}]"
+    with _lock:
+        _wipe_status()
+        print("\n\n\n", end="", flush=True)
+        if supports_color():
+            print(f"{ALERT_COLOR}{banner}\n{stamp} [警報] {msg}\n{banner}{_RESET}", flush=True)
+        else:
+            print(f"{banner}\n{stamp} [警報] {msg}\n{banner}", flush=True)
+        print("\n\n", end="", flush=True)
+        _draw_status()
+
+
 def format_error(err):
-    """一行錯誤描述：類型、原因（截短）、發生位置。"""
     tb = traceback.extract_tb(err.__traceback__)
     where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else "?"
     return f"{type(err).__name__}：{str(err)[:ERROR_TEXT_MAX]}（{where}）"
 
 
 def _cols(text):
-    """文字在終端機佔幾欄（中文等全形字佔 2 欄）。"""
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
@@ -119,7 +130,7 @@ def _clock(seconds):
 
 
 class ProgressBar:
-    """固定顯示在終端機最底部的進度條（計算百分比與預估剩餘時間）。"""
+    """固定顯示在終端機最底部的進度條。"""
 
     def __init__(
         self,
