@@ -19,7 +19,7 @@ class ScreenStatus:
 
 
 # ==========================================
-# 所有畫面狀態定義（來源：stats-points.txt）
+# 所有畫面狀態定義（來源：stats-points.txt 與後續微調）
 # ==========================================
 BATTLE = ScreenStatus(
     name="battle",
@@ -92,8 +92,8 @@ MISSION_SLOTS = (
 MISSION_PAGE = ScreenStatus(
     name="mission_page",
     determines=(
-        ColorPoint(531, 221, (252, 161, 255), "gem_icon_1"),
-        ColorPoint(531, 379, (252, 161, 255), "gem_icon_2"),
+        ColorPoint(127, 80, (142, 59, 35), "frame_top_left"),
+        ColorPoint(611, 1165, (142, 59, 35), "frame_bottom_right"),
     ),
     clicks={
         "claim_slot_1": MISSION_SLOTS[0],
@@ -101,6 +101,7 @@ MISSION_PAGE = ScreenStatus(
         "claim_slot_3": MISSION_SLOTS[2],
         "claim_slot_4": MISSION_SLOTS[3],
         "claim_slot_5": MISSION_SLOTS[4],
+        "claim_slot_6": MISSION_SLOTS[5],
         "close": ColorPoint(632, 88, (211, 27, 40), "mission page X"),
     },
 )

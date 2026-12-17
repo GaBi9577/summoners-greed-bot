@@ -77,8 +77,18 @@ def parse_xy(argv=None):
 def claim_missions_once(phone: Phone, gap=0.2):
     """進入 mission page，只點擊符合綠色 (165,239,66) 的槽位，完成後關閉離開。"""
     phone.click(BATTLE.click_point("mission_page_entrance"))
-    if not phone.wait_for(MISSION_PAGE.determines[0], "mission page", timeout=5, optional=True):
+    deadline = time.time() + 5
+    hits = 0
+    found = False
+    while time.time() < deadline:
+        hits = hits + 1 if MISSION_PAGE.match(phone.grab()) else 0
+        if hits >= CONFIRM_HITS:
+            found = True
+            break
+        time.sleep(POLL_INTERVAL)
+    if not found:
         return False
+
     img = phone.grab()
     clicked = 0
     for slot in MISSION_SLOTS:
