@@ -206,6 +206,8 @@ class BaseBot:
                 except KeyboardInterrupt:
                     raise
                 except Exception as e:
+                    # 發生 ADB 斷線或串流逾時等例外時重置卡死計數，避免重連後誤殺停機
+                    self.stuck_count = 0
                     err_msg = format_error(e)
                     if err_msg != last_err:
                         last_err = err_msg

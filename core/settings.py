@@ -9,11 +9,11 @@ CONFIRM_HITS = 2                    # 連續幾次檢查命中才算數（避免
 POLL_INTERVAL = 0.1                 # 兩次檢查之間的秒數
 
 # ---------- 動作節奏與安全上限 ----------
-COOLDOWN = 0.5                      # StateBot：動作完成後的冷卻秒數
+COOLDOWN = 1.0                      # StateBot：動作完成後的冷卻秒數（避免動畫未完連點）
 WAIT_TIMEOUT = 15                   # wait_for：等畫面出現的預設上限秒數
 LOOP_INTERVAL = 1.0                 # RoutineBot：每輪檢查之間的秒數
 UNKNOWN_ALERT_SECONDS = 60          # 連續處於 unknown 狀態超過幾秒發送警報
-MAX_STUCK_COUNT = 5                 # 連續停在同一個狀態推不動幾次就停機警報
+MAX_STUCK_COUNT = 15                # 連續停在同一個狀態推不動幾次就停機警報
 
 # ---------- 滑動（choose map 頁面） ----------
 MAP_SWIPE_BOTTOM = (174, 1146, 558, 522)  # 由下往上滑（看 bottom）
