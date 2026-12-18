@@ -1,4 +1,4 @@
-"""手機端 I/O 與畫面顏色辨識：點擊／滑動走 adb，畫面走 screenrecord 串流（含斷線重連）。
+"""手機端 I/O 與畫面顏色辨識：點擊／滑動改走單一常駐 adb shell 管線（消除 Port 5037 短連線風暴），畫面走 screenrecord 串流。
 
 直接執行可測試連線並抓座標顏色：
     python -m core.phone
@@ -48,6 +48,52 @@ class ColorPoint:
         return all(abs(a - b) < TOLERANCE for a, b in zip(px, self.rgb))
 
 
+class PersistentShell:
+    """維持一條常駐的 `adb -s <serial> shell` 子程序，避免高頻點擊對 5037 產生大量短連線。"""
+
+    def __init__(self, serial):
+        self.serial = serial
+        self._lock = threading.Lock()
+        self._proc = None
+        self._open()
+
+    def _open(self):
+        self.close()
+        cmd = [adb_path(), "-s", self.serial, "shell"]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+
+    def send(self, command: str):
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._open()
+            assert self._proc is not None and self._proc.stdin is not None
+            self._proc.stdin.write(command + "\n")
+            self._proc.stdin.flush()
+
+    def reconnect(self, serial: str):
+        with self._lock:
+            self.serial = serial
+            self._open()
+
+    def close(self):
+        if self._proc is not None:
+            try:
+                if self._proc.poll() is None:
+                    self._proc.kill()
+                    self._proc.wait(timeout=2)
+            except Exception:
+                pass
+            self._proc = None
+
+
 class ScreenStream:
     """背景執行緒持續解碼 screenrecord 串流，斷線時自動重抓可用 ADB 序號。"""
 
@@ -64,12 +110,14 @@ class ScreenStream:
         last_err = None
         while True:
             try:
-                self.serial = self._resolve_serial()
+                if not self.serial:
+                    self.serial = self._resolve_serial()
                 self._run_once(self.serial)
                 last_err = None
             except Exception as e:
                 with self.lock:
                     self.frame = None
+                self.serial = None
                 err_msg = format_error(e)
                 if err_msg != last_err:
                     last_err = err_msg
@@ -121,40 +169,46 @@ class Phone:
 
     def __init__(self, device=None, stream=None):
         self.device = device or adb.device()
-        self.stream = stream or ScreenStream(self.device.serial)
+        self.serial = self.device.serial
+        self.shell = PersistentShell(self.serial)
+        self.stream = stream or ScreenStream(self.serial)
 
     def reconnect(self):
-        """ADB 斷線或異常時重新取得裝置連線。"""
+        """ADB 斷線或異常時重新取得裝置連線並重建長連線 shell。"""
         self.device = adb.device()
-        self.stream.serial = self.device.serial
+        self.serial = self.device.serial
+        self.shell.reconnect(self.serial)
+        self.stream.serial = self.serial
 
     def grab(self):
         """取得當下最新畫面（PIL Image）。"""
         return self.stream.latest()
 
     def click(self, x_or_point, y=None, wait=0.0):
-        """點擊座標 (x, y) 或 ColorPoint 物件；wait = 點擊前先等幾秒。"""
+        """透過常駐 adb shell 點擊座標 (x, y) 或 ColorPoint 物件。"""
         if isinstance(x_or_point, ColorPoint):
             tx, ty = x_or_point.x, x_or_point.y
         else:
             tx, ty = x_or_point, y
         if wait > 0:
             time.sleep(wait)
+        cmd = f"input tap {int(tx)} {int(ty)}"
         try:
-            self.device.click(tx, ty)
+            self.shell.send(cmd)
         except Exception:
             self.reconnect()
-            self.device.click(tx, ty)
+            self.shell.send(cmd)
 
     def swipe(self, x1, y1, x2, y2, duration_ms=MAP_SWIPE_DURATION_MS, wait=0.0):
-        """滑動螢幕。"""
+        """透過常駐 adb shell 滑動螢幕。"""
         if wait > 0:
             time.sleep(wait)
+        cmd = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
         try:
-            self.device.swipe(x1, y1, x2, y2, duration_ms / 1000.0)
+            self.shell.send(cmd)
         except Exception:
             self.reconnect()
-            self.device.swipe(x1, y1, x2, y2, duration_ms / 1000.0)
+            self.shell.send(cmd)
 
     def sleep(self, seconds):
         time.sleep(seconds)
