@@ -1,9 +1,11 @@
-"""手機端 I/O 與畫面顏色辨識：點擊／滑動改走單一常駐 adb shell 管線（消除 Port 5037 短連線風暴），畫面走 screenrecord 串流。
+"""手機端 I/O 與畫面顏色辨識：完全移除 adbutils，改由 subprocess 直接呼叫 adb.exe，
+避免 Python socket 連 Port 5037 觸發 WinError 10013。
 
 直接執行可測試連線並抓座標顏色：
     python -m core.phone
     python -m core.phone 350 900
 """
+import shutil
 import subprocess
 import sys
 import threading
@@ -12,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import av
-from adbutils import adb, adb_path
+from PIL import Image
 
 from .console import format_error, log
 from .settings import (
@@ -29,6 +31,33 @@ from .settings import (
     WIDTH,
 )
 
+DEFAULT_ADB_CANDIDATES = (
+    r"C:\LDPlayer\LDPlayer9\adb.exe",
+)
+
+
+def resolve_adb_path() -> str:
+    found = shutil.which("adb")
+    if found:
+        return found
+    for path in DEFAULT_ADB_CANDIDATES:
+        if Path(path).exists():
+            return path
+    raise FileNotFoundError("找不到 adb.exe，請確認 LDPlayer 路徑或將 adb 加入環境變數 PATH")
+
+
+ADB_EXE = resolve_adb_path()
+
+
+def get_first_serial() -> str:
+    """直接呼叫 `adb.exe devices` 取得第一個 online 裝置序號。"""
+    out = subprocess.check_output([ADB_EXE, "devices"], text=True, encoding="utf-8", stderr=subprocess.DEVNULL)
+    for line in out.splitlines()[1:]:
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            return parts[0]
+    raise RuntimeError("找不到可用的模擬器裝置（adb devices 無 online 裝置）")
+
 
 class WaitTimeout(TimeoutError):
     """wait_for 超過上限時間仍未等到目標畫面時拋出。"""
@@ -43,13 +72,12 @@ class ColorPoint:
     name: str = ""
 
     def match(self, img):
-        """檢查傳入截圖中該座標的顏色是否在容許誤差內。"""
         px = img.getpixel((self.x, self.y))
         return all(abs(a - b) < TOLERANCE for a, b in zip(px, self.rgb))
 
 
 class PersistentShell:
-    """維持一條常駐的 `adb -s <serial> shell` 子程序，避免高頻點擊對 5037 產生大量短連線。"""
+    """維持一條常駐的 `adb -s <serial> shell` 子程序。"""
 
     def __init__(self, serial):
         self.serial = serial
@@ -59,7 +87,7 @@ class PersistentShell:
 
     def _open(self):
         self.close()
-        cmd = [adb_path(), "-s", self.serial, "shell"]
+        cmd = [ADB_EXE, "-s", self.serial, "shell"]
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -103,15 +131,12 @@ class ScreenStream:
         self.lock = threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def _resolve_serial(self):
-        return adb.device().serial
-
     def _loop(self):
         last_err = None
         while True:
             try:
                 if not self.serial:
-                    self.serial = self._resolve_serial()
+                    self.serial = get_first_serial()
                 self._run_once(self.serial)
                 last_err = None
             except Exception as e:
@@ -126,7 +151,7 @@ class ScreenStream:
 
     def _run_once(self, serial):
         cmd = [
-            adb_path(), "-s", serial, "exec-out", "screenrecord",
+            ADB_EXE, "-s", serial, "exec-out", "screenrecord",
             "--output-format=h264", "--size", f"{WIDTH}x{HEIGHT}",
             "--bit-rate", str(STREAM_BITRATE),
             "--time-limit", str(STREAM_SECONDS), "-",
@@ -151,7 +176,6 @@ class ScreenStream:
                     self.frame = None
 
     def latest(self):
-        """回傳最新畫面（PIL RGB）；等不到第一張就丟 TimeoutError。"""
         deadline = time.time() + FIRST_FRAME_TIMEOUT
         while True:
             with self.lock:
@@ -167,25 +191,20 @@ class ScreenStream:
 class Phone:
     """代表模擬器手機本體，統一提供點擊、滑動、等待、截圖與辨識操作。"""
 
-    def __init__(self, device=None, stream=None):
-        self.device = device or adb.device()
-        self.serial = self.device.serial
+    def __init__(self, serial=None, stream=None):
+        self.serial = serial or get_first_serial()
         self.shell = PersistentShell(self.serial)
         self.stream = stream or ScreenStream(self.serial)
 
     def reconnect(self):
-        """ADB 斷線或異常時重新取得裝置連線並重建長連線 shell。"""
-        self.device = adb.device()
-        self.serial = self.device.serial
+        self.serial = get_first_serial()
         self.shell.reconnect(self.serial)
         self.stream.serial = self.serial
 
     def grab(self):
-        """取得當下最新畫面（PIL Image）。"""
         return self.stream.latest()
 
     def click(self, x_or_point, y=None, wait=0.0):
-        """透過常駐 adb shell 點擊座標 (x, y) 或 ColorPoint 物件。"""
         if isinstance(x_or_point, ColorPoint):
             tx, ty = x_or_point.x, x_or_point.y
         else:
@@ -200,7 +219,6 @@ class Phone:
             self.shell.send(cmd)
 
     def swipe(self, x1, y1, x2, y2, duration_ms=MAP_SWIPE_DURATION_MS, wait=0.0):
-        """透過常駐 adb shell 滑動螢幕。"""
         if wait > 0:
             time.sleep(wait)
         cmd = f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
@@ -240,10 +258,12 @@ class Phone:
 
 
 if __name__ == "__main__":
-    d = adb.device()
-    img = d.screenshot().convert("RGB")
+    serial = get_first_serial()
+    raw = subprocess.check_output([ADB_EXE, "-s", serial, "exec-out", "screencap", "-p"])
+    from io import BytesIO
+    img = Image.open(BytesIO(raw)).convert("RGB")
     img.save("shot.png")
-    print("已存檔 shot.png，解析度:", img.size)
+    print(f"裝置：{serial}，已存檔 shot.png，解析度:", img.size)
     if len(sys.argv) == 3:
         px_x, px_y = int(sys.argv[1]), int(sys.argv[2])
         print(f"RGB at ({px_x}, {px_y}) = {img.getpixel((px_x, px_y))}")
